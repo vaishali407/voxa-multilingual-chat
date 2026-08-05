@@ -305,6 +305,42 @@ export default function DashboardPage() {
   };
 
   // --- WebRTC Peer Connection Helper Functions ---
+  const getIceServers = () => {
+    const iceServers = [
+      { urls: 'stun:stun.l.google.com:19302' },
+      { urls: 'stun:stun1.l.google.com:19302' },
+      { urls: 'stun:stun2.l.google.com:19302' },
+      { urls: 'stun:stun3.l.google.com:19302' },
+      { urls: 'stun:stun4.l.google.com:19302' }
+    ];
+
+    const envTurnUrl = import.meta.env.VITE_TURN_URL;
+    const envTurnUser = import.meta.env.VITE_TURN_USERNAME || 'openrelay';
+    const envTurnPass = import.meta.env.VITE_TURN_CREDENTIAL || 'openrelay';
+
+    if (envTurnUrl) {
+      const urlsArr = envTurnUrl.split(',').map(u => u.trim());
+      iceServers.push({
+        urls: urlsArr,
+        username: envTurnUser,
+        credential: envTurnPass
+      });
+    } else {
+      // Default public TURN relays for NAT Firewall bypass across different laptops/networks
+      iceServers.push({
+        urls: [
+          'turn:openrelay.metered.ca:80',
+          'turn:openrelay.metered.ca:443',
+          'turn:openrelay.metered.ca:443?transport=tcp'
+        ],
+        username: 'openrelay',
+        credential: 'openrelay'
+      });
+    }
+
+    return iceServers;
+  };
+
   const processQueuedIceCandidates = async () => {
     if (peerConnectionRef.current && peerConnectionRef.current.remoteDescription) {
       while (iceCandidatesQueueRef.current.length > 0) {
@@ -312,7 +348,7 @@ export default function DashboardPage() {
         try {
           await peerConnectionRef.current.addIceCandidate(new RTCIceCandidate(candidate));
         } catch (e) {
-          console.error("Error adding queued ICE candidate:", e);
+          console.warn("[WebRTC] Error adding queued ICE candidate:", e);
         }
       }
     }
@@ -320,29 +356,8 @@ export default function DashboardPage() {
 
   const createPeerConnection = (targetSocketId) => {
     const pc = new RTCPeerConnection({
-      iceServers: [
-        { urls: 'stun:stun.l.google.com:19302' },
-        { urls: 'stun:stun1.l.google.com:19302' },
-        { urls: 'stun:stun2.l.google.com:19302' },
-        { urls: 'stun:stun3.l.google.com:19302' },
-        { urls: 'stun:stun4.l.google.com:19302' },
-        // Public OpenRelay TURN servers for NAT Firewall bypass across different laptops/networks
-        {
-          urls: 'turn:openrelay.metered.ca:80',
-          username: 'openrelay',
-          credential: 'openrelay'
-        },
-        {
-          urls: 'turn:openrelay.metered.ca:443',
-          username: 'openrelay',
-          credential: 'openrelay'
-        },
-        {
-          urls: 'turn:openrelay.metered.ca:443?transport=tcp',
-          username: 'openrelay',
-          credential: 'openrelay'
-        }
-      ]
+      iceServers: getIceServers(),
+      iceCandidatePoolSize: 10
     });
 
     pc.onicecandidate = (event) => {
@@ -355,8 +370,30 @@ export default function DashboardPage() {
     };
 
     pc.ontrack = (event) => {
+      console.log("[WebRTC] Remote track received:", event.track, event.streams);
       if (event.streams && event.streams[0]) {
         setRemoteStream(event.streams[0]);
+      } else if (event.track) {
+        const stream = new MediaStream([event.track]);
+        setRemoteStream(stream);
+      }
+    };
+
+    pc.onconnectionstatechange = () => {
+      console.log("[WebRTC] Peer Connection state:", pc.connectionState);
+      if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
+        console.warn("[WebRTC] Peer connection state changed to:", pc.connectionState);
+      }
+    };
+
+    pc.oniceconnectionstatechange = () => {
+      console.log("[WebRTC] ICE Connection state:", pc.iceConnectionState);
+      if (pc.iceConnectionState === 'failed') {
+        try {
+          pc.restartIce();
+        } catch (e) {
+          console.warn("[WebRTC] Restart ICE error:", e);
+        }
       }
     };
 
@@ -382,7 +419,9 @@ export default function DashboardPage() {
 
       stream.getTracks().forEach(track => pc.addTrack(track, stream));
 
-      const offer = await pc.createOffer();
+      const offer = await pc.createOffer({
+        offerToReceiveAudio: true
+      });
       await pc.setLocalDescription(offer);
 
       setCallUser(targetUser);
@@ -392,11 +431,12 @@ export default function DashboardPage() {
       socket.emit('call_user', {
         userToCall: targetSocketId,
         signalData: offer,
-        fromUser: { username, nativeLang, avatar }
+        fromUser: { username, nativeLang, avatar, socketId: socket.id }
       });
     } catch (err) {
-      console.error("Error accessing microphone for call:", err);
-      alert("Microphone permission is required to start a voice call.");
+      console.error("Microphone access error for call:", err);
+      alert("Microphone permission was denied. Please allow microphone access in your browser settings to make voice calls.");
+      cleanupCall();
     }
   };
 
@@ -416,7 +456,10 @@ export default function DashboardPage() {
 
       await pc.setRemoteDescription(new RTCSessionDescription(incomingCall.signal));
       await processQueuedIceCandidates();
-      const answer = await pc.createAnswer();
+
+      const answer = await pc.createAnswer({
+        offerToReceiveAudio: true
+      });
       await pc.setLocalDescription(answer);
 
       setCallUser(incomingCall.from);
@@ -430,8 +473,9 @@ export default function DashboardPage() {
 
       setIncomingCall(null);
     } catch (err) {
-      console.error("Error accepting call:", err);
-      alert("Microphone permission is required to accept a voice call.");
+      console.error("Microphone access error for accepting call:", err);
+      alert("Microphone permission was denied. Please allow microphone access in your browser settings to accept voice calls.");
+      cleanupCall();
     }
   };
 
@@ -465,6 +509,7 @@ export default function DashboardPage() {
     setCallUser(null);
     setIsMuted(false);
   };
+
 
 
   const toggleMuteMic = () => {
