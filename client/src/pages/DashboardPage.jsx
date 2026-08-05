@@ -75,21 +75,29 @@ export default function DashboardPage() {
     setNativeLang(savedLang);
     setAvatar(savedAvatar);
 
-    const socketUri = import.meta.env.VITE_SOCKET_URL || 
+    const rawUri = import.meta.env.VITE_SOCKET_URL || 
       (window.location.hostname === 'localhost' ? 'http://localhost:3000' : '/');
+    const socketUri = rawUri.trim().replace(/\/$/, '');
 
     const socketInstance = io(socketUri, {
       transports: ['websocket', 'polling'],
-      reconnectionAttempts: 5
+      reconnectionAttempts: 10,
+      reconnectionDelay: 1000
     });
 
-    socketInstance.on('connect', () => {
+    const registerUserSession = () => {
       socketInstance.emit('register_user', {
         username: savedName,
         nativeLang: savedLang,
         avatar: savedAvatar
       });
-    });
+    };
+
+    socketInstance.on('connect', registerUserSession);
+    if (socketInstance.connected) {
+      registerUserSession();
+    }
+
 
     socketInstance.on('registered', ({ user, messages: initialMessages }) => {
       setMessages(initialMessages || []);
