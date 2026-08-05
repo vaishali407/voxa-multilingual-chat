@@ -2,58 +2,262 @@ const express = require("express");
 const http = require("http");
 const { Server } = require("socket.io");
 const cors = require("cors");
+const path = require("path");
 
 const app = express();
 app.use(cors());
+app.use(express.json());
+
+// Serve static frontend files from parent directory
+app.use(express.static(path.join(__dirname, "../client/dist")));
+app.use(express.static(path.join(__dirname, "../")));
 
 const server = http.createServer(app);
 const io = new Server(server, {
-  cors: { origin: "*" }
+  cors: { origin: "*", methods: ["GET", "POST"] }
 });
 
-// translation function
-async function translateText(text, targetLang) {
-  const res = await fetch("https://libretranslate.de/translate", {
-    method: "POST",
-    body: JSON.stringify({
-      q: text,
-      source: "auto",
-      target: targetLang,
-      format: "text"
-    }),
-    headers: { "Content-Type": "application/json" }
-  });
+// Supported Languages Map
+const SUPPORTED_LANGUAGES = [
+  { code: "en", name: "English", native: "English", flag: "🇺🇸" },
+  { code: "hi", name: "Hindi", native: "हिन्दी", flag: "🇮🇳" },
+  { code: "es", name: "Spanish", native: "Español", flag: "🇪🇸" },
+  { code: "fr", name: "French", native: "Français", flag: "🇫🇷" },
+  { code: "de", name: "German", native: "Deutsch", flag: "🇩🇪" },
+  { code: "ja", name: "Japanese", native: "日本語", flag: "🇯🇵" },
+  { code: "zh", name: "Chinese", native: "中文", flag: "🇨🇳" },
+  { code: "ru", name: "Russian", native: "Русский", flag: "🇷🇺" },
+  { code: "ar", name: "Arabic", native: "العربية", flag: "🇸🇦" },
+  { code: "pt", name: "Portuguese", native: "Português", flag: "🇵🇹" },
+  { code: "it", name: "Italian", native: "Italiano", flag: "🇮🇹" },
+  { code: "ko", name: "Korean", native: "한국어", flag: "🇰🇷" },
+  { code: "nl", name: "Dutch", native: "Nederlands", flag: "🇳🇱" },
+  { code: "tr", name: "Turkish", native: "Türkçe", flag: "🇹🇷" },
+  { code: "vi", name: "Vietnamese", native: "Tiếng Việt", flag: "🇻🇳" }
+];
 
-  const data = await res.json();
-  return data.translatedText;
+// Offline / Common Fallback Translation Dictionary
+const FALLBACK_DICTIONARY = {
+  "hello": { hi: "नमस्ते", es: "Hola", fr: "Bonjour", de: "Hallo", ja: "こんにちは", zh: "你好", ru: "Привет", ar: "مرحبا", pt: "Olá", it: "Ciao", ko: "안녕하세요" },
+  "hi": { hi: "नमस्ते", es: "Hola", fr: "Salut", de: "Hallo", ja: "やあ", zh: "嗨", ru: "Привет", ar: "أهلا", pt: "Oi", it: "Ciao", ko: "안녕" },
+  "how are you?": { hi: "आप कैसे हैं?", es: "¿Cómo estás?", fr: "Comment allez-vous?", de: "Wie geht es dir?", ja: "お元気ですか？", zh: "你好吗？", ru: "Как дела?", ar: "كيف حالك؟", pt: "Como você está?", it: "Come stai?", ko: "어떻게 지내세요?" },
+  "good morning": { hi: "सुप्रभात", es: "Buenos días", fr: "Bonjour", de: "Guten Morgen", ja: "おはようございます", zh: "早安", ru: "Доброе утро", ar: "صباح الخير", pt: "Bom dia", it: "Buongiorno", ko: "좋은 आ침" },
+  "thank you": { hi: "धन्यवाद", es: "Gracias", fr: "Merci", de: "Danke", ja: "ありがとう", zh: "谢谢", ru: "Спасибо", ar: "شكرا لك", pt: "Obrigado", it: "Grazie", ko: "감사합니다" },
+  "welcome to voxa": { hi: "वॉक्सा में आपका स्वागत है", es: "Bienvenido a Voxa", fr: "Bienvenue sur Voxa", de: "Willkommen bei Voxa", ja: "Voxaへようこそ", zh: "欢迎使用 Voxa", ru: "Добро пожаловать в Voxa", ar: "مرحبا بك في فوكسا", pt: "Bem-vindo ao Voxa", it: "Benvenuto su Voxa", ko: "Voxa에 오신 것을 환영합니다" }
+};
+
+// Translation Cache
+const translationCache = new Map();
+
+/**
+ * Automatic Invisible Translation Pipeline
+ */
+async function translateText(text, targetLang, sourceLang = "auto") {
+  if (!text || text.trim() === "") return text;
+  if (sourceLang === targetLang) return text;
+
+  const cleanText = text.trim();
+  const cacheKey = `${sourceLang}:${targetLang}:${cleanText.toLowerCase()}`;
+
+  if (translationCache.has(cacheKey)) {
+    return translationCache.get(cacheKey);
+  }
+
+  // 1. Check Fallback Dictionary
+  const lower = cleanText.toLowerCase();
+  if (FALLBACK_DICTIONARY[lower] && FALLBACK_DICTIONARY[lower][targetLang]) {
+    const cached = FALLBACK_DICTIONARY[lower][targetLang];
+    translationCache.set(cacheKey, cached);
+    return cached;
+  }
+
+  // 2. Provider: MyMemory API
+  try {
+    const langPair = sourceLang === "auto" ? `en|${targetLang}` : `${sourceLang}|${targetLang}`;
+    const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(cleanText)}&langpair=${langPair}`;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 3500);
+    
+    const res = await fetch(url, { signal: controller.signal });
+    clearTimeout(timeout);
+    
+    if (res.ok) {
+      const data = await res.json();
+      if (data.responseData && data.responseData.translatedText) {
+        const translated = data.responseData.translatedText;
+        if (!translated.includes("MYMEMORY WARNING")) {
+          translationCache.set(cacheKey, translated);
+          return translated;
+        }
+      }
+    }
+  } catch (err) {
+    console.warn("Translation service warning:", err.message);
+  }
+
+  return cleanText;
 }
 
-let users = {};
+// In-Memory Real-Time State
+const users = new Map(); // socketId -> { id, username, avatar, nativeLang, status, room }
+const messageStore = new Map([
+  ["global-lounge", [
+    {
+      id: "msg-welcome-1",
+      senderId: "system",
+      senderName: "Voxa Bot 🤖",
+      avatar: "🤖",
+      text: "Welcome to Voxa! Messages you send are automatically translated into each user's native language.",
+      sourceLang: "en",
+      timestamp: new Date().toISOString(),
+      readBy: []
+    }
+  ]]
+]);
 
+// Socket.IO Connection & Event Handlers
 io.on("connection", (socket) => {
-  console.log("User connected:", socket.id);
+  console.log(`[User Connected] Socket ID: ${socket.id}`);
 
-  socket.on("setLanguage", (lang) => {
-    users[socket.id] = { lang };
+  // Register User (Simplified Login: Name + Native Language)
+  socket.on("register_user", ({ username, nativeLang, avatar }) => {
+    const user = {
+      socketId: socket.id,
+      id: socket.id,
+      username: username || `User_${socket.id.slice(0, 4)}`,
+      avatar: avatar || "👤",
+      nativeLang: nativeLang || "en",
+      status: "online",
+      room: "global-lounge"
+    };
+
+    users.set(socket.id, user);
+    socket.join(user.room);
+
+    // Send registration confirmation & message history
+    socket.emit("registered", {
+      user,
+      messages: messageStore.get(user.room) || []
+    });
+
+    // Broadcast updated online users list to EVERYONE
+    broadcastOnlineUsers();
+
+    socket.to(user.room).emit("system_message", {
+      text: `${user.username} joined Voxa (${user.nativeLang.toUpperCase()})`,
+      timestamp: new Date().toISOString()
+    });
   });
 
-  socket.on("sendMessage", async ({ text }) => {
-    for (let id in users) {
-      if (id !== socket.id) {
-        const translated = await translateText(text, users[id].lang);
-        io.to(id).emit("receiveMessage", {
-          original: text,
-          translated
-        });
+  // Automatic Translation Message Dispatcher
+  socket.on("send_message", async ({ text }) => {
+    const sender = users.get(socket.id);
+    if (!sender || !text || text.trim() === "") return;
+
+    const msgId = `msg-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`;
+    const originalText = text.trim();
+    const timestamp = new Date().toISOString();
+
+    const baseMessage = {
+      id: msgId,
+      senderId: sender.id,
+      senderName: sender.username,
+      avatar: sender.avatar,
+      text: originalText,
+      sourceLang: sender.nativeLang,
+      timestamp,
+      readBy: [sender.username]
+    };
+
+    // Save in room history
+    const history = messageStore.get(sender.room) || [];
+    history.push(baseMessage);
+    if (history.length > 200) history.shift();
+    messageStore.set(sender.room, history);
+
+    // Deliver tailored version to every socket recipient automatically
+    const roomSockets = await io.in(sender.room).fetchSockets();
+
+    for (const targetSocket of roomSockets) {
+      const recipient = users.get(targetSocket.id);
+      const recipientLang = recipient ? recipient.nativeLang : "en";
+
+      let textToDeliver = originalText;
+      // Perform automatic translation for recipients with different native languages
+      if (recipient && recipient.id !== sender.id && recipientLang !== sender.nativeLang) {
+        textToDeliver = await translateText(originalText, recipientLang, sender.nativeLang);
       }
+
+      targetSocket.emit("receive_message", {
+        ...baseMessage,
+        displayText: textToDeliver,
+        isTranslated: recipientLang !== sender.nativeLang && recipient?.id !== sender.id,
+        targetLang: recipientLang
+      });
     }
   });
 
+  // Typing Indicator
+  socket.on("typing_start", () => {
+    const user = users.get(socket.id);
+    if (user) {
+      socket.to(user.room).emit("user_typing", {
+        userId: user.id,
+        username: user.username,
+        isTyping: true
+      });
+    }
+  });
+
+  socket.on("typing_stop", () => {
+    const user = users.get(socket.id);
+    if (user) {
+      socket.to(user.room).emit("user_typing", {
+        userId: user.id,
+        username: user.username,
+        isTyping: false
+      });
+    }
+  });
+
+  // Disconnect
   socket.on("disconnect", () => {
-    delete users[socket.id];
+    const user = users.get(socket.id);
+    if (user) {
+      users.delete(socket.id);
+      broadcastOnlineUsers();
+      io.to(user.room).emit("system_message", {
+        text: `${user.username} left the chat`,
+        timestamp: new Date().toISOString()
+      });
+    }
   });
 });
 
-server.listen(3000, () => {
-  console.log("Server running on port 3000");
+function broadcastOnlineUsers() {
+  const onlineUsersList = Array.from(users.values()).map(u => ({
+    id: u.id,
+    username: u.username,
+    avatar: u.avatar,
+    nativeLang: u.nativeLang,
+    status: u.status
+  }));
+
+  io.emit("online_users_updated", { users: onlineUsersList });
+}
+
+// REST APIs
+app.get("/api/languages", (req, res) => {
+  res.json({ success: true, languages: SUPPORTED_LANGUAGES });
+});
+
+app.get("/api/health", (req, res) => {
+  res.json({ status: "online", activeUsers: users.size, timestamp: new Date().toISOString() });
+});
+
+const PORT = process.env.PORT || 3000;
+server.listen(PORT, () => {
+  console.log(`\n==================================================`);
+  console.log(`🌌 VOXA Celestial Real-Time Server Live on Port ${PORT}`);
+  console.log(`==================================================\n`);
 });

@@ -2,38 +2,217 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <title>Voxa</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Voxa – AI Multilingual Communication Platform</title>
+  <meta name="description" content="Real-time AI-powered multilingual chat application with automatic speech recognition, voice synthesis, and instant translation across 20+ languages.">
+  
+  <!-- Google Fonts: Inter & Outfit -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Outfit:wght@500;600;700;800&display=swap" rel="stylesheet">
+  
+  <!-- Socket.io Client SDK -->
+  <script src="https://cdn.socket.io/4.7.5/socket.io.min.js"></script>
+  
+  <!-- Stylesheet -->
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
 
-  <div class="chat-container">
+  <!-- App Wrapper -->
+  <div class="voxa-app">
 
-    <!-- 🔥 App Name -->
-    <div class="header">VOXA</div>
+    <!-- 1. LEFT SIDEBAR -->
+    <aside class="sidebar">
+      
+      <!-- Brand Logo Header -->
+      <div class="brand-header">
+        <div class="brand-logo">
+          <span class="logo-icon">🌍</span>
+          <div class="logo-text">
+            <h1>VOXA</h1>
+            <span class="tagline">AI Multilingual Engine</span>
+          </div>
+        </div>
+        <div class="connection-status" id="connectionStatus" title="Socket Connection Status">
+          <span class="status-dot offline"></span>
+          <span class="status-text" id="statusText">Connecting...</span>
+        </div>
+      </div>
 
-    <!-- 🌐 Language Selector -->
-    <div class="lang-select">
-      <select id="targetLang">
-        <option value="hi">Hindi</option>
-        <option value="ja">Japanese</option>
-        <option value="es">Spanish</option>
-        <option value="fr">French</option>
-        <option value="de">German</option>
-      </select>
-    </div>
+      <!-- Current User Card -->
+      <div class="user-profile-card">
+        <div class="user-avatar-wrapper">
+          <div class="user-avatar" id="myAvatar">👤</div>
+          <span class="user-status-indicator online"></span>
+        </div>
+        <div class="user-info">
+          <input type="text" id="usernameInput" class="username-input" value="Vaishali" placeholder="Your name..." title="Click to edit name" />
+          <div class="my-lang-badge" id="myLangBadge">
+            <span class="flag">🇮🇳</span> <span class="lang-code">HI</span>
+          </div>
+        </div>
+        <button class="settings-btn" id="openSettingsBtn" title="Audio & AI Settings">⚙️</button>
+      </div>
 
-    <!-- 💬 Chat -->
-    <div id="chatBox" class="chat-box"></div>
+      <!-- Channels / Rooms Section -->
+      <div class="section-container">
+        <div class="section-title">
+          <span>CHANNELS</span>
+          <span class="count-pill" id="roomCount">3</span>
+        </div>
+        <div class="room-list" id="roomList">
+          <!-- Populated dynamically via JS -->
+        </div>
+      </div>
 
-    <!-- ✍️ Input -->
-    <div class="input-area">
-      <input type="text" id="messageInput" placeholder="Type a message..." />
-      <button id="sendBtn">Send</button>
-    </div>
+      <!-- Active Members Section -->
+      <div class="section-container flex-grow">
+        <div class="section-title">
+          <span>ONLINE MEMBERS</span>
+          <span class="count-pill" id="onlineCount">1</span>
+        </div>
+        <div class="members-list" id="membersList">
+          <!-- Populated dynamically via JS -->
+        </div>
+      </div>
+
+      <!-- Sidebar Footer -->
+      <div class="sidebar-footer">
+        <span>Voxa Platform v2.0 • AI Translation Active</span>
+      </div>
+    </aside>
+
+    <!-- 2. MAIN CHAT AREA -->
+    <main class="chat-main">
+
+      <!-- Chat Header -->
+      <header class="chat-header">
+        <div class="room-header-info">
+          <h2 id="currentRoomTitle">🌐 Global Lounge</h2>
+          <p id="currentRoomDesc">Public multilingual lounge for everyone</p>
+        </div>
+
+        <div class="header-controls">
+          <!-- Target Language Selector -->
+          <div class="lang-selector-group">
+            <label for="targetLang">Translate Messages To:</label>
+            <div class="select-wrapper">
+              <select id="targetLang" class="styled-select">
+                <option value="hi" data-flag="🇮🇳">🇮🇳 Hindi (हिन्दी)</option>
+                <option value="en" data-flag="🇺🇸">🇺🇸 English</option>
+                <option value="es" data-flag="🇪🇸">🇪🇸 Spanish (Español)</option>
+                <option value="fr" data-flag="🇫🇷">🇫🇷 French (Français)</option>
+                <option value="de" data-flag="🇩🇪">🇩🇪 German (Deutsch)</option>
+                <option value="ja" data-flag="🇯🇵">🇯🇵 Japanese (日本語)</option>
+                <option value="zh" data-flag="🇨🇳">🇨🇳 Chinese (中文)</option>
+                <option value="ru" data-flag="🇷🇺">🇷🇺 Russian (Русский)</option>
+                <option value="ar" data-flag="🇸🇦">🇸🇦 Arabic (العربية)</option>
+                <option value="pt" data-flag="🇵🇹">🇵🇹 Portuguese (Português)</option>
+                <option value="it" data-flag="🇮🇹">🇮🇹 Italian (Italiano)</option>
+                <option value="ko" data-flag="🇰🇷">🇰🇷 Korean (한국어)</option>
+                <option value="nl" data-flag="🇳🇱">🇳🇱 Dutch (Nederlands)</option>
+                <option value="tr" data-flag="🇹🇷">🇹🇷 Turkish (Türkçe)</option>
+              </select>
+            </div>
+          </div>
+
+          <!-- View Mode Toggle -->
+          <button class="toggle-btn active" id="dualViewBtn" title="Toggle Dual View (Original + Translated)">
+            <span>👥 Dual View</span>
+          </button>
+        </div>
+      </header>
+
+      <!-- Chat Messages Container -->
+      <div class="chat-messages" id="chatBox">
+        <!-- Messages rendered dynamically -->
+      </div>
+
+      <!-- Typing Indicator -->
+      <div class="typing-bar" id="typingBar">
+        <span class="typing-dots">
+          <span>.</span><span>.</span><span>.</span>
+        </span>
+        <span id="typingText">Someone is typing...</span>
+      </div>
+
+      <!-- Chat Input Controls -->
+      <footer class="chat-footer">
+        
+        <!-- Voice Input Microphone Button -->
+        <button class="icon-action-btn mic-btn" id="micBtn" title="Voice Input (Speech-to-Text)">
+          <span class="mic-icon">🎙️</span>
+        </button>
+
+        <!-- Message Input Field -->
+        <div class="input-wrapper">
+          <input type="text" id="messageInput" placeholder="Type a message in any language..." autocomplete="off" />
+          <button class="emoji-trigger-btn" id="emojiBtn" title="Insert Emoji">😊</button>
+        </div>
+
+        <!-- Send Button -->
+        <button class="send-btn" id="sendBtn">
+          <span>Send</span>
+          <span class="send-icon">🚀</span>
+        </button>
+      </footer>
+    </main>
 
   </div>
 
+  <!-- 3. AUDIO & SETTINGS MODAL -->
+  <div class="modal-overlay" id="settingsModal">
+    <div class="modal-container">
+      <div class="modal-header">
+        <h3>⚙️ Voxa Platform Settings</h3>
+        <button class="close-modal-btn" id="closeSettingsBtn">&times;</button>
+      </div>
+
+      <div class="modal-body">
+        
+        <!-- Voice Selection -->
+        <div class="setting-item">
+          <label for="voiceSelect">🗣️ Text-to-Speech (TTS) Voice</label>
+          <select id="voiceSelect" class="styled-select"></select>
+        </div>
+
+        <!-- Speech Speed -->
+        <div class="setting-item">
+          <label for="speechRate">⚡ Speech Rate: <span id="rateVal">1.0x</span></label>
+          <input type="range" id="speechRate" min="0.5" max="2.0" step="0.1" value="1.0" />
+        </div>
+
+        <!-- Auto Play Speech Toggle -->
+        <div class="setting-item checkbox-item">
+          <label for="autoPlaySpeech">🔊 Automatically speak incoming translated messages</label>
+          <input type="checkbox" id="autoPlaySpeech" />
+        </div>
+
+        <!-- Avatar Selection -->
+        <div class="setting-item">
+          <label>👤 Choose Profile Avatar</label>
+          <div class="avatar-grid" id="avatarGrid">
+            <button class="avatar-opt active">👤</button>
+            <button class="avatar-opt">👩‍💻</button>
+            <button class="avatar-opt">👨‍💻</button>
+            <button class="avatar-opt">🦸‍♀️</button>
+            <button class="avatar-opt">🦸‍♂️</button>
+            <button class="avatar-opt">🤖</button>
+            <button class="avatar-opt">🐱</button>
+            <button class="avatar-opt">🦊</button>
+          </div>
+        </div>
+
+      </div>
+
+      <div class="modal-footer">
+        <button class="primary-modal-btn" id="saveSettingsBtn">Save Preferences</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Script -->
   <script src="script.js"></script>
 </body>
 </html>

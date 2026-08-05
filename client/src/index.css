@@ -1,0 +1,80 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  body {
+    background-color: #07111F;
+    color: #F5F1E8;
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+  }
+}
+
+/* Midnight Celestial UI System */
+.celestial-bg {
+  background-color: #07111F;
+}
+
+.celestial-surface {
+  background-color: #0D1B2A;
+  border: 1px solid #283B55;
+}
+
+.celestial-card {
+  background-color: #14243B;
+  border: 1px solid #283B55;
+  box-shadow: 0 10px 30px -5px rgba(3, 8, 16, 0.6);
+}
+
+.celestial-card-hover {
+  transition: all 0.25s ease;
+}
+
+.celestial-card-hover:hover {
+  border-color: #D4AF37;
+  box-shadow: 0 0 20px rgba(212, 175, 55, 0.2);
+}
+
+.gold-accent {
+  color: #D4AF37;
+}
+
+.gold-gradient-text {
+  background: linear-gradient(135deg, #F5F1E8 0%, #E8C76A 50%, #D4AF37 100%);
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+
+.gold-button {
+  background: linear-gradient(135deg, #D4AF37 0%, #B89228 100%);
+  color: #07111F;
+  font-weight: 700;
+  border: none;
+  box-shadow: 0 4px 15px rgba(212, 175, 55, 0.3);
+  transition: all 0.2s ease;
+}
+
+.gold-button:hover {
+  background: linear-gradient(135deg, #E8C76A 0%, #D4AF37 100%);
+  transform: translateY(-1px);
+  box-shadow: 0 6px 20px rgba(212, 175, 55, 0.45);
+}
+
+/* Custom Minimal Scrollbar */
+::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #283B55;
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #D4AF37;
+}
