@@ -3,10 +3,29 @@ import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { 
   Send, Volume2, Copy, CheckCheck, Users, LogOut, MessageSquare, 
-  Sparkles, Circle, Hash, Phone, Mic, PhoneOff, MicOff, VolumeX 
+  Sparkles, Circle, Hash, Phone, Mic, MicOff, PhoneOff, VolumeX, PhoneIncoming 
 } from 'lucide-react';
 import { io } from 'socket.io-client';
 import { SUPPORTED_LANGUAGES } from '../utils/data';
+import CallModal from '../components/CallModal';
+
+const LANG_LOCALES = {
+  en: 'en-US',
+  hi: 'hi-IN',
+  es: 'es-ES',
+  fr: 'fr-FR',
+  de: 'de-DE',
+  ja: 'ja-JP',
+  zh: 'zh-CN',
+  ru: 'ru-RU',
+  ar: 'ar-SA',
+  pt: 'pt-BR',
+  it: 'it-IT',
+  ko: 'ko-KR',
+  nl: 'nl-NL',
+  tr: 'tr-TR',
+  vi: 'vi-VN'
+};
 
 export default function DashboardPage() {
   const navigate = useNavigate();
@@ -24,10 +43,20 @@ export default function DashboardPage() {
   const [typingUser, setTypingUser] = useState('');
   const [selectedUser, setSelectedUser] = useState(null);
 
-  // Call modal
+  // WebRTC & Voice Calling State
   const [isCallOpen, setIsCallOpen] = useState(false);
+  const [isCalling, setIsCalling] = useState(false);
   const [callUser, setCallUser] = useState(null);
-  const [callDuration, setCallDuration] = useState(0);
+  const [incomingCall, setIncomingCall] = useState(null);
+  const [isMuted, setIsMuted] = useState(false);
+
+  const peerConnectionRef = useRef(null);
+  const localStreamRef = useRef(null);
+  const remoteAudioRef = useRef(null);
+
+  // Voice Recording / Speech-to-Text State
+  const [isListening, setIsListening] = useState(false);
+  const recognitionRef = useRef(null);
 
   const chatEndRef = useRef(null);
   const typingTimeoutRef = useRef(null);
@@ -90,9 +119,45 @@ export default function DashboardPage() {
       }]);
     });
 
+    // --- WebRTC Voice Call Socket Events ---
+    socketInstance.on('incoming_call', ({ signal, from, fromSocketId }) => {
+      setIncomingCall({ signal, from, fromSocketId });
+    });
+
+    socketInstance.on('call_accepted', async ({ signal }) => {
+      setIsCalling(false);
+      if (peerConnectionRef.current && signal) {
+        try {
+          await peerConnectionRef.current.setRemoteDescription(new RTCSessionDescription(signal));
+        } catch (e) {
+          console.error("Error setting remote description:", e);
+        }
+      }
+    });
+
+    socketInstance.on('call_rejected', () => {
+      alert("Call was declined.");
+      cleanupCall();
+    });
+
+    socketInstance.on('ice_candidate', async ({ candidate }) => {
+      if (peerConnectionRef.current && candidate) {
+        try {
+          await peerConnectionRef.current.addIceCandidate(new RTCIceCandidate(candidate));
+        } catch (e) {
+          console.error("Error adding ICE candidate:", e);
+        }
+      }
+    });
+
+    socketInstance.on('call_ended', () => {
+      cleanupCall();
+    });
+
     setSocket(socketInstance);
 
     return () => {
+      cleanupCall();
       socketInstance.disconnect();
     };
   }, [navigate]);
@@ -101,15 +166,195 @@ export default function DashboardPage() {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages]);
 
+  // --- Speech-to-Text Recording Setup ---
   useEffect(() => {
-    let timer;
-    if (isCallOpen) {
-      timer = setInterval(() => setCallDuration(p => p + 1), 1000);
-    } else {
-      setCallDuration(0);
+    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (SpeechRecognition) {
+      const recognition = new SpeechRecognition();
+      recognition.continuous = false;
+      recognition.interimResults = true;
+
+      recognition.onstart = () => {
+        setIsListening(true);
+      };
+
+      recognition.onresult = (event) => {
+        const transcript = Array.from(event.results)
+          .map(result => result[0].transcript)
+          .join('');
+        setInputText(transcript);
+      };
+
+      recognition.onerror = (err) => {
+        console.warn("Speech recognition error:", err);
+        setIsListening(false);
+      };
+
+      recognition.onend = () => {
+        setIsListening(false);
+      };
+
+      recognitionRef.current = recognition;
     }
-    return () => clearInterval(timer);
-  }, [isCallOpen]);
+  }, []);
+
+  const toggleSpeechRecognition = () => {
+    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SpeechRecognition) {
+      alert("Speech recognition (voice-to-text) is not supported in this browser. Please try Chrome, Edge, or Safari.");
+      return;
+    }
+
+    if (isListening) {
+      recognitionRef.current?.stop();
+      setIsListening(false);
+    } else {
+      try {
+        if (recognitionRef.current) {
+          recognitionRef.current.lang = LANG_LOCALES[nativeLang] || 'en-US';
+          recognitionRef.current.start();
+        }
+      } catch (err) {
+        console.error("Failed to start speech recognition:", err);
+      }
+    }
+  };
+
+  // --- WebRTC Peer Connection Helper Functions ---
+  const createPeerConnection = (targetSocketId) => {
+    const pc = new RTCPeerConnection({
+      iceServers: [
+        { urls: 'stun:stun.l.google.com:19302' },
+        { urls: 'stun:stun1.l.google.com:19302' }
+      ]
+    });
+
+    pc.onicecandidate = (event) => {
+      if (event.candidate && socket && targetSocketId) {
+        socket.emit('ice_candidate', {
+          to: targetSocketId,
+          candidate: event.candidate
+        });
+      }
+    };
+
+    pc.ontrack = (event) => {
+      if (remoteAudioRef.current && event.streams[0]) {
+        remoteAudioRef.current.srcObject = event.streams[0];
+      }
+    };
+
+    return pc;
+  };
+
+  const startCallWithUser = async (targetUser) => {
+    if (!socket || !targetUser) return;
+    if (targetUser.username === username) {
+      alert("You cannot call yourself.");
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      localStreamRef.current = stream;
+
+      const pc = createPeerConnection(targetUser.id);
+      peerConnectionRef.current = pc;
+
+      stream.getTracks().forEach(track => pc.addTrack(track, stream));
+
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+
+      setCallUser(targetUser);
+      setIsCalling(true);
+      setIsCallOpen(true);
+
+      socket.emit('call_user', {
+        userToCall: targetUser.id,
+        signalData: offer,
+        fromUser: { username, nativeLang, avatar }
+      });
+    } catch (err) {
+      console.error("Error accessing microphone for call:", err);
+      alert("Microphone permission is required to start a voice call.");
+    }
+  };
+
+  const acceptIncomingCall = async () => {
+    if (!incomingCall || !socket) return;
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      localStreamRef.current = stream;
+
+      const pc = createPeerConnection(incomingCall.fromSocketId);
+      peerConnectionRef.current = pc;
+
+      stream.getTracks().forEach(track => pc.addTrack(track, stream));
+
+      await pc.setRemoteDescription(new RTCSessionDescription(incomingCall.signal));
+      const answer = await pc.createAnswer();
+      await pc.setLocalDescription(answer);
+
+      setCallUser(incomingCall.from);
+      setIsCallOpen(true);
+      setIsCalling(false);
+
+      socket.emit('answer_call', {
+        to: incomingCall.fromSocketId,
+        signalData: answer
+      });
+
+      setIncomingCall(null);
+    } catch (err) {
+      console.error("Error accepting call:", err);
+      alert("Microphone permission is required to accept a voice call.");
+    }
+  };
+
+  const rejectIncomingCall = () => {
+    if (incomingCall && socket) {
+      socket.emit('reject_call', { to: incomingCall.fromSocketId });
+    }
+    setIncomingCall(null);
+  };
+
+  const endActiveCall = () => {
+    if (socket && callUser) {
+      socket.emit('end_call', { to: callUser.id || callUser.socketId });
+    }
+    cleanupCall();
+  };
+
+  const cleanupCall = () => {
+    if (localStreamRef.current) {
+      localStreamRef.current.getTracks().forEach(track => track.stop());
+      localStreamRef.current = null;
+    }
+    if (peerConnectionRef.current) {
+      peerConnectionRef.current.close();
+      peerConnectionRef.current = null;
+    }
+    if (remoteAudioRef.current) {
+      remoteAudioRef.current.srcObject = null;
+    }
+    setIsCallOpen(false);
+    setIsCalling(false);
+    setCallUser(null);
+    setIsMuted(false);
+  };
+
+  const toggleMuteMic = () => {
+    if (localStreamRef.current) {
+      const audioTracks = localStreamRef.current.getAudioTracks();
+      if (audioTracks.length > 0) {
+        const nextState = !isMuted;
+        audioTracks[0].enabled = !nextState;
+        setIsMuted(nextState);
+      }
+    }
+  };
 
   const handleSendMessage = (e) => {
     e.preventDefault();
@@ -118,6 +363,11 @@ export default function DashboardPage() {
     const textToSend = inputText.trim();
     setInputText('');
     stopTyping();
+
+    if (isListening) {
+      recognitionRef.current?.stop();
+      setIsListening(false);
+    }
 
     socket.emit('send_message', { text: textToSend });
   };
@@ -152,6 +402,7 @@ export default function DashboardPage() {
   const handleLogout = () => {
     localStorage.removeItem('voxa_username');
     localStorage.removeItem('voxa_native_lang');
+    cleanupCall();
     if (socket) socket.disconnect();
     navigate('/login');
   };
@@ -161,18 +412,12 @@ export default function DashboardPage() {
     return matched ? matched.flag : '🌐';
   };
 
-  const startCallWithUser = (u) => {
-    setCallUser(u);
-    setIsCallOpen(true);
-  };
-
   return (
-    <div className="h-screen bg-[#07111F] text-[#F5F1E8] flex overflow-hidden font-sans">
+    <div className="h-screen bg-[#07111F] text-[#F5F1E8] flex overflow-hidden font-sans relative">
       
       {/* 1. LEFT SIDEBAR */}
       <aside className="w-80 bg-[#0D1B2A] border-r border-[#283B55] flex flex-col justify-between shrink-0">
         <div>
-          
           {/* Prominent Large Logo Header */}
           <div className="p-6 border-b border-[#283B55] flex flex-col items-center justify-center bg-[#0B1726]">
             <img 
@@ -288,7 +533,14 @@ export default function DashboardPage() {
 
           <div className="flex items-center gap-3">
             <button 
-              onClick={() => startCallWithUser(onlineUsers.find(u => u.username !== username) || { username: 'Alex', avatar: '👨‍💻', nativeLang: 'es' })}
+              onClick={() => {
+                const target = onlineUsers.find(u => u.username !== username);
+                if (target) {
+                  startCallWithUser(target);
+                } else {
+                  alert("No other users are currently online to call.");
+                }
+              }}
               className="flex items-center gap-2 bg-[#14243B] hover:bg-[#283B55] text-[#D4AF37] font-semibold text-xs px-4 py-2 rounded-xl border border-[#283B55] transition-all"
             >
               <Phone className="w-3.5 h-3.5" />
@@ -369,18 +621,41 @@ export default function DashboardPage() {
         </div>
 
         {/* Input Bar */}
-        <footer className="p-4 bg-[#0D1B2A] border-t border-[#283B55]">
+        <footer className="p-4 bg-[#0D1B2A] border-t border-[#283B55] relative">
+          {/* Active Voice Recording Status Banner */}
+          {isListening && (
+            <div className="max-w-5xl mx-auto mb-2 px-4 py-2 bg-rose-500/10 border border-rose-500/30 rounded-xl flex items-center gap-2 text-xs font-mono text-rose-400 animate-pulse">
+              <span className="w-2.5 h-2.5 rounded-full bg-rose-500 animate-ping" />
+              <span>Listening in {nativeLang.toUpperCase()}... Speak into your microphone to convert speech to text.</span>
+            </div>
+          )}
+
           <form onSubmit={handleSendMessage} className="flex items-center gap-3 max-w-5xl mx-auto">
+            {/* Voice-to-Text Recording Button */}
+            <button
+              type="button"
+              onClick={toggleSpeechRecognition}
+              className={`p-3.5 rounded-2xl border transition-all flex items-center justify-center shrink-0 ${
+                isListening 
+                  ? 'bg-rose-600 border-rose-400 text-white animate-pulse shadow-[0_0_15px_rgba(225,29,72,0.5)]' 
+                  : 'bg-[#07111F] border-[#283B55] text-[#D4AF37] hover:bg-[#14243B] hover:border-[#D4AF37]'
+              }`}
+              title={isListening ? "Stop Voice Recording" : "Record Voice to Text"}
+            >
+              {isListening ? <MicOff className="w-5 h-5" /> : <Mic className="w-5 h-5" />}
+            </button>
+
             <input 
               type="text"
               value={inputText}
               onChange={handleInputChange}
-              placeholder={`Type a message in ${nativeLang.toUpperCase()}...`}
+              placeholder={isListening ? "Listening... Speak now..." : `Type or record a message in ${nativeLang.toUpperCase()}...`}
               className="flex-1 bg-[#07111F] border border-[#283B55] rounded-2xl py-3.5 px-5 text-[#F5F1E8] placeholder-[#B7C1D1]/40 text-sm focus:outline-none focus:border-[#D4AF37] transition-all"
             />
+
             <button 
               type="submit"
-              className="bg-gradient-to-r from-[#D4AF37] to-[#E8C76A] hover:from-[#E8C76A] hover:to-[#D4AF37] text-[#07111F] font-bold px-6 py-3.5 rounded-2xl shadow-[0_4px_15px_rgba(212,175,55,0.3)] transition-all flex items-center gap-2 text-sm"
+              className="bg-gradient-to-r from-[#D4AF37] to-[#E8C76A] hover:from-[#E8C76A] hover:to-[#D4AF37] text-[#07111F] font-bold px-6 py-3.5 rounded-2xl shadow-[0_4px_15px_rgba(212,175,55,0.3)] transition-all flex items-center gap-2 text-sm shrink-0"
             >
               <span>Send</span>
               <Send className="w-4 h-4" />
@@ -390,29 +665,57 @@ export default function DashboardPage() {
 
       </main>
 
-      {/* Voice Call Modal */}
-      {isCallOpen && callUser && (
-        <div className="fixed inset-0 z-50 bg-[#07111F]/80 backdrop-blur-xl flex items-center justify-center p-6">
-          <div className="w-full max-w-md bg-[#0D1B2A] rounded-3xl p-8 border border-[#283B55] text-center shadow-2xl">
-            <div className="w-24 h-24 rounded-full bg-[#14243B] border-2 border-[#D4AF37] mx-auto mb-4 flex items-center justify-center text-4xl shadow-[0_0_20px_rgba(212,175,55,0.3)]">
-              {callUser.avatar || "👤"}
+      {/* Incoming Call Dialog Banner */}
+      <AnimatePresence>
+        {incomingCall && (
+          <motion.div 
+            initial={{ opacity: 0, y: -50, scale: 0.95 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: -50, scale: 0.95 }}
+            className="fixed top-6 right-6 z-50 bg-[#0D1B2A] border-2 border-[#D4AF37] p-5 rounded-2xl shadow-2xl flex items-center gap-4 text-[#F5F1E8] max-w-sm"
+          >
+            <div className="w-12 h-12 rounded-full bg-[#14243B] border border-[#D4AF37] flex items-center justify-center text-2xl animate-bounce">
+              {incomingCall.from?.avatar || "👤"}
             </div>
-            <h3 className="font-brand text-xl font-bold text-[#F5F1E8]">{callUser.username}</h3>
-            <span className="text-xs font-mono text-[#D4AF37] bg-[#14243B] px-3 py-1 rounded-full border border-[#283B55] inline-block my-2">
-              WebRTC Encrypted Audio Call ({Math.floor(callDuration / 60)}:{(callDuration % 60).toString().padStart(2, '0')})
-            </span>
-
-            <div className="flex justify-center gap-6 mt-8">
-              <button 
-                onClick={() => setIsCallOpen(false)}
-                className="w-14 h-14 rounded-2xl bg-rose-600 hover:bg-rose-700 text-white flex items-center justify-center shadow-lg shadow-rose-600/40"
+            <div className="flex-1 overflow-hidden">
+              <h4 className="font-bold text-sm text-[#F5F1E8] truncate">{incomingCall.from?.username}</h4>
+              <p className="text-xs text-[#D4AF37] font-mono flex items-center gap-1 mt-0.5">
+                <PhoneIncoming className="w-3.5 h-3.5 animate-pulse text-emerald-400 shrink-0" />
+                <span>Incoming Voice Call...</span>
+              </p>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                onClick={acceptIncomingCall}
+                className="p-2.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl shadow-lg transition-all"
+                title="Accept Call"
               >
-                <PhoneOff className="w-6 h-6" />
+                <Phone className="w-4 h-4" />
+              </button>
+              <button
+                onClick={rejectIncomingCall}
+                className="p-2.5 bg-rose-600 hover:bg-rose-500 text-white rounded-xl shadow-lg transition-all"
+                title="Decline Call"
+              >
+                <PhoneOff className="w-4 h-4" />
               </button>
             </div>
-          </div>
-        </div>
-      )}
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Active Call Modal */}
+      <CallModal
+        isOpen={isCallOpen}
+        onClose={endActiveCall}
+        peerName={callUser?.username || "Voxa User"}
+        peerAvatar={callUser?.avatar || "👤"}
+        peerLang={callUser?.nativeLang || "en"}
+        isCalling={isCalling}
+        isMuted={isMuted}
+        onToggleMute={toggleMuteMic}
+        remoteAudioRef={remoteAudioRef}
+      />
 
     </div>
   );

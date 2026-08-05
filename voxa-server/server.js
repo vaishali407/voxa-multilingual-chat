@@ -220,6 +220,42 @@ io.on("connection", (socket) => {
     }
   });
 
+  // --- WebRTC Voice Call Signaling ---
+  socket.on("call_user", ({ userToCall, signalData, fromUser }) => {
+    io.to(userToCall).emit("incoming_call", {
+      signal: signalData,
+      from: fromUser || users.get(socket.id),
+      fromSocketId: socket.id
+    });
+  });
+
+  socket.on("answer_call", ({ to, signalData }) => {
+    io.to(to).emit("call_accepted", {
+      signal: signalData,
+      fromSocketId: socket.id
+    });
+  });
+
+  socket.on("reject_call", ({ to }) => {
+    io.to(to).emit("call_rejected", {
+      fromSocketId: socket.id
+    });
+  });
+
+  socket.on("ice_candidate", ({ to, candidate }) => {
+    io.to(to).emit("ice_candidate", {
+      candidate,
+      fromSocketId: socket.id
+    });
+  });
+
+  socket.on("end_call", ({ to }) => {
+    io.to(to).emit("call_ended", {
+      fromSocketId: socket.id
+    });
+  });
+
+
   // Disconnect
   socket.on("disconnect", () => {
     const user = users.get(socket.id);
