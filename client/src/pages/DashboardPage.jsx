@@ -75,7 +75,9 @@ export default function DashboardPage() {
     setNativeLang(savedLang);
     setAvatar(savedAvatar);
 
-    const socketUri = window.location.hostname === 'localhost' ? 'http://localhost:3000' : '/';
+    const socketUri = import.meta.env.VITE_SOCKET_URL || 
+      (window.location.hostname === 'localhost' ? 'http://localhost:3000' : '/');
+
     const socketInstance = io(socketUri, {
       transports: ['websocket', 'polling'],
       reconnectionAttempts: 5
