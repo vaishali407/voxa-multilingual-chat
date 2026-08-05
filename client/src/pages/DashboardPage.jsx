@@ -633,12 +633,13 @@ export default function DashboardPage() {
                         {!isSelf && (
                           <button 
                             onClick={(e) => { e.stopPropagation(); startCallWithUser(u); }}
-                            className="p-1 text-[#B7C1D1] hover:text-[#D4AF37]"
-                            title="Voice Call"
+                            className="p-1.5 bg-[#14243B] hover:bg-[#D4AF37] text-[#D4AF37] hover:text-[#07111F] rounded-lg border border-[#283B55] transition-all"
+                            title={`Voice Call ${u.username}`}
                           >
                             <Phone className="w-3.5 h-3.5" />
                           </button>
                         )}
+
                       </div>
                     </div>
                   );
@@ -686,16 +687,27 @@ export default function DashboardPage() {
           </div>
 
           <div className="flex items-center gap-3">
-            {activeRoom.type === 'dm' && activeRoom.targetUser && (
-              <button 
-                onClick={() => startCallWithUser(activeRoom.targetUser)}
-                className="flex items-center gap-2 bg-[#D4AF37] hover:bg-[#E8C76A] text-[#07111F] font-bold text-xs px-4 py-2 rounded-xl shadow-lg transition-all"
-              >
-                <Phone className="w-4 h-4" />
-                <span>Call {activeRoom.targetUser.username}</span>
-              </button>
-            )}
+            <button 
+              onClick={() => {
+                if (activeRoom.type === 'dm' && activeRoom.targetUser) {
+                  startCallWithUser(activeRoom.targetUser);
+                } else {
+                  const targetUser = onlineUsers.find(u => u.username !== username);
+                  if (targetUser) {
+                    startCallWithUser(targetUser);
+                  } else {
+                    alert("No other users are currently online to call.");
+                  }
+                }
+              }}
+              className="flex items-center gap-2 bg-gradient-to-r from-[#D4AF37] to-[#E8C76A] hover:from-[#E8C76A] hover:to-[#D4AF37] text-[#07111F] font-bold text-xs px-4 py-2 rounded-xl shadow-[0_4px_15px_rgba(212,175,55,0.3)] transition-all cursor-pointer"
+              title="Start Voice Call"
+            >
+              <Phone className="w-4 h-4" />
+              <span>Voice Call</span>
+            </button>
           </div>
+
         </header>
 
         {/* Message Stream */}
