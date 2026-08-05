@@ -137,11 +137,11 @@ io.on("connection", (socket) => {
     users.set(socket.id, user);
     socket.join(user.room);
 
-    // Send registration confirmation, available channels, and current room history
+    // Send registration confirmation, available channels, and fresh clean chat session
     socket.emit("registered", {
       user,
       channels: Array.from(channelsStore.values()),
-      messages: messageStore.get(user.room) || []
+      messages: []
     });
 
     // Broadcast updated online users list & channels
@@ -180,12 +180,12 @@ io.on("connection", (socket) => {
     user.room = roomId;
     socket.join(roomId);
 
-    const history = messageStore.get(roomId) || [];
     socket.emit("room_joined", {
       roomId,
-      messages: history
+      messages: []
     });
   });
+
 
   // Automatic Translation Message Dispatcher (Isolated per Room)
   socket.on("send_message", async ({ text }) => {
