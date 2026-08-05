@@ -63,10 +63,11 @@ export default function DashboardPage() {
   const [callUser, setCallUser] = useState(null);
   const [incomingCall, setIncomingCall] = useState(null);
   const [isMuted, setIsMuted] = useState(false);
+  const [remoteStream, setRemoteStream] = useState(null);
 
   const peerConnectionRef = useRef(null);
   const localStreamRef = useRef(null);
-  const remoteAudioRef = useRef(null);
+  const iceCandidatesQueueRef = useRef([]);
 
   // Voice Recording / Speech-to-Text State
   const [isListening, setIsListening] = useState(false);
@@ -74,6 +75,7 @@ export default function DashboardPage() {
 
   const chatEndRef = useRef(null);
   const typingTimeoutRef = useRef(null);
+
 
   useEffect(() => {
     const savedName = localStorage.getItem('voxa_username');
@@ -163,6 +165,7 @@ export default function DashboardPage() {
       if (peerConnectionRef.current && signal) {
         try {
           await peerConnectionRef.current.setRemoteDescription(new RTCSessionDescription(signal));
+          await processQueuedIceCandidates();
         } catch (e) {
           console.error("Error setting remote description:", e);
         }
@@ -175,11 +178,15 @@ export default function DashboardPage() {
     });
 
     socketInstance.on('ice_candidate', async ({ candidate }) => {
-      if (peerConnectionRef.current && candidate) {
-        try {
-          await peerConnectionRef.current.addIceCandidate(new RTCIceCandidate(candidate));
-        } catch (e) {
-          console.error("Error adding ICE candidate:", e);
+      if (candidate) {
+        if (peerConnectionRef.current && peerConnectionRef.current.remoteDescription) {
+          try {
+            await peerConnectionRef.current.addIceCandidate(new RTCIceCandidate(candidate));
+          } catch (e) {
+            console.error("Error adding ICE candidate:", e);
+          }
+        } else {
+          iceCandidatesQueueRef.current.push(candidate);
         }
       }
     });
@@ -187,6 +194,7 @@ export default function DashboardPage() {
     socketInstance.on('call_ended', () => {
       cleanupCall();
     });
+
 
     setSocket(socketInstance);
 
@@ -297,6 +305,19 @@ export default function DashboardPage() {
   };
 
   // --- WebRTC Peer Connection Helper Functions ---
+  const processQueuedIceCandidates = async () => {
+    if (peerConnectionRef.current && peerConnectionRef.current.remoteDescription) {
+      while (iceCandidatesQueueRef.current.length > 0) {
+        const candidate = iceCandidatesQueueRef.current.shift();
+        try {
+          await peerConnectionRef.current.addIceCandidate(new RTCIceCandidate(candidate));
+        } catch (e) {
+          console.error("Error adding queued ICE candidate:", e);
+        }
+      }
+    }
+  };
+
   const createPeerConnection = (targetSocketId) => {
     const pc = new RTCPeerConnection({
       iceServers: [
@@ -324,7 +345,6 @@ export default function DashboardPage() {
       ]
     });
 
-
     pc.onicecandidate = (event) => {
       if (event.candidate && socket && targetSocketId) {
         socket.emit('ice_candidate', {
@@ -335,11 +355,8 @@ export default function DashboardPage() {
     };
 
     pc.ontrack = (event) => {
-      if (remoteAudioRef.current && event.streams[0]) {
-        remoteAudioRef.current.srcObject = event.streams[0];
-        remoteAudioRef.current.play().catch(err => {
-          console.warn("Autoplay audio playback interaction required:", err);
-        });
+      if (event.streams && event.streams[0]) {
+        setRemoteStream(event.streams[0]);
       }
     };
 
@@ -398,6 +415,7 @@ export default function DashboardPage() {
       stream.getTracks().forEach(track => pc.addTrack(track, stream));
 
       await pc.setRemoteDescription(new RTCSessionDescription(incomingCall.signal));
+      await processQueuedIceCandidates();
       const answer = await pc.createAnswer();
       await pc.setLocalDescription(answer);
 
@@ -440,14 +458,14 @@ export default function DashboardPage() {
       peerConnectionRef.current.close();
       peerConnectionRef.current = null;
     }
-    if (remoteAudioRef.current) {
-      remoteAudioRef.current.srcObject = null;
-    }
+    iceCandidatesQueueRef.current = [];
+    setRemoteStream(null);
     setIsCallOpen(false);
     setIsCalling(false);
     setCallUser(null);
     setIsMuted(false);
   };
+
 
   const toggleMuteMic = () => {
     if (localStreamRef.current) {
@@ -932,7 +950,8 @@ export default function DashboardPage() {
         isCalling={isCalling}
         isMuted={isMuted}
         onToggleMute={toggleMuteMic}
-        remoteAudioRef={remoteAudioRef}
+        remoteStream={remoteStream}
+
       />
 
     </div>

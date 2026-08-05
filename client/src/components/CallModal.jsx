@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { motion } from 'framer-motion';
 import { PhoneOff, Mic, MicOff, Volume2, VolumeX, Sparkles } from 'lucide-react';
 
@@ -11,10 +11,11 @@ export default function CallModal({
   isCalling = false,
   isMuted = false,
   onToggleMute,
-  remoteAudioRef
+  remoteStream
 }) {
   const [callDuration, setCallDuration] = useState(0);
   const [isSpeakerOn, setIsSpeakerOn] = useState(true);
+  const audioRef = useRef(null);
 
   useEffect(() => {
     let timer;
@@ -28,6 +29,16 @@ export default function CallModal({
     return () => clearInterval(timer);
   }, [isOpen, isCalling]);
 
+  // Bind and play remote audio stream when stream or modal state changes
+  useEffect(() => {
+    if (audioRef.current && remoteStream) {
+      audioRef.current.srcObject = remoteStream;
+      audioRef.current.play().catch(err => {
+        console.warn("Audio autoplay blocked by browser, user gesture needed:", err);
+      });
+    }
+  }, [remoteStream, isOpen]);
+
   if (!isOpen) return null;
 
   const formatTime = (secs) => {
@@ -39,8 +50,8 @@ export default function CallModal({
   const handleToggleSpeaker = () => {
     setIsSpeakerOn(prev => {
       const next = !prev;
-      if (remoteAudioRef?.current) {
-        remoteAudioRef.current.muted = !next;
+      if (audioRef.current) {
+        audioRef.current.muted = !next;
       }
       return next;
     });
@@ -48,9 +59,8 @@ export default function CallModal({
 
   return (
     <div className="fixed inset-0 z-50 bg-[#07111F]/85 backdrop-blur-xl flex items-center justify-center p-6">
-      {/* Hidden background audio element for WebRTC voice */}
-      <audio ref={remoteAudioRef} autoPlay playsInline />
-
+      {/* Hidden audio element for WebRTC remote audio playback */}
+      <audio ref={audioRef} autoPlay playsInline />
 
       <motion.div 
         initial={{ opacity: 0, scale: 0.9 }}
