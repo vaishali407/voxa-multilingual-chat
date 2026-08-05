@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { 
   Send, Volume2, Copy, CheckCheck, Users, LogOut, MessageSquare, 
-  Sparkles, Circle, Hash, Phone, Mic, MicOff, PhoneOff, VolumeX, PhoneIncoming 
+  Sparkles, Circle, Hash, Phone, Mic, MicOff, PhoneOff, VolumeX, PhoneIncoming, Plus, Lock, UserCheck
 } from 'lucide-react';
 import { io } from 'socket.io-client';
 import { SUPPORTED_LANGUAGES } from '../utils/data';
@@ -38,10 +38,24 @@ export default function DashboardPage() {
   // Real-time state
   const [socket, setSocket] = useState(null);
   const [onlineUsers, setOnlineUsers] = useState([]);
+  const [channels, setChannels] = useState([
+    { id: 'global-lounge', name: 'global-lounge', type: 'channel' }
+  ]);
+  
+  // Active Room state (Default: Global Lounge)
+  const [activeRoom, setActiveRoom] = useState({
+    id: 'global-lounge',
+    name: 'global-lounge',
+    type: 'channel'
+  });
+
   const [messages, setMessages] = useState([]);
   const [inputText, setInputText] = useState('');
   const [typingUser, setTypingUser] = useState('');
-  const [selectedUser, setSelectedUser] = useState(null);
+
+  // Create Group Modal State
+  const [isCreateGroupOpen, setIsCreateGroupOpen] = useState(false);
+  const [newGroupName, setNewGroupName] = useState('');
 
   // WebRTC & Voice Calling State
   const [isCallOpen, setIsCallOpen] = useState(false);
@@ -98,13 +112,23 @@ export default function DashboardPage() {
       registerUserSession();
     }
 
-
-    socketInstance.on('registered', ({ user, messages: initialMessages }) => {
+    socketInstance.on('registered', ({ user, channels: initialChannels, messages: initialMessages }) => {
+      if (initialChannels && initialChannels.length > 0) {
+        setChannels(initialChannels);
+      }
       setMessages(initialMessages || []);
     });
 
     socketInstance.on('online_users_updated', ({ users }) => {
       setOnlineUsers(users || []);
+    });
+
+    socketInstance.on('channels_updated', ({ channels: updatedChannels }) => {
+      setChannels(updatedChannels || []);
+    });
+
+    socketInstance.on('room_joined', ({ roomId, messages: roomMessages }) => {
+      setMessages(roomMessages || []);
     });
 
     socketInstance.on('receive_message', (msg) => {
@@ -230,12 +254,57 @@ export default function DashboardPage() {
     }
   };
 
+  // --- Discord Room Switching Logic ---
+  const switchToRoom = (targetRoom) => {
+    if (!socket || !targetRoom) return;
+    setActiveRoom(targetRoom);
+    setMessages([]);
+    socket.emit('join_room', { roomId: targetRoom.id });
+  };
+
+  const openPrivateDM = (targetUser) => {
+    if (!targetUser || !username) return;
+    if (targetUser.username === username) return;
+
+    const dmRoomId = `dm_${[username, targetUser.username].sort().join('_')}`;
+    const dmRoom = {
+      id: dmRoomId,
+      name: targetUser.username,
+      type: 'dm',
+      targetUser
+    };
+
+    switchToRoom(dmRoom);
+  };
+
+  const handleCreateGroupSubmit = (e) => {
+    e.preventDefault();
+    if (!newGroupName.trim() || !socket) return;
+
+    socket.emit('create_channel', { name: newGroupName.trim() });
+    const cleanName = newGroupName.trim().toLowerCase().replace(/\s+/g, "-");
+    const groupId = `group-${cleanName}`;
+    
+    setNewGroupName('');
+    setIsCreateGroupOpen(false);
+
+    // Switch to newly created group room
+    switchToRoom({
+      id: groupId,
+      name: cleanName,
+      type: 'group'
+    });
+  };
+
   // --- WebRTC Peer Connection Helper Functions ---
   const createPeerConnection = (targetSocketId) => {
     const pc = new RTCPeerConnection({
       iceServers: [
         { urls: 'stun:stun.l.google.com:19302' },
-        { urls: 'stun:stun1.l.google.com:19302' }
+        { urls: 'stun:stun1.l.google.com:19302' },
+        { urls: 'stun:stun2.l.google.com:19302' },
+        { urls: 'stun:stun3.l.google.com:19302' },
+        { urls: 'stun:stun4.l.google.com:19302' }
       ]
     });
 
@@ -251,6 +320,9 @@ export default function DashboardPage() {
     pc.ontrack = (event) => {
       if (remoteAudioRef.current && event.streams[0]) {
         remoteAudioRef.current.srcObject = event.streams[0];
+        remoteAudioRef.current.play().catch(err => {
+          console.warn("Autoplay audio playback interaction required:", err);
+        });
       }
     };
 
@@ -265,10 +337,13 @@ export default function DashboardPage() {
     }
 
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const stream = await navigator.mediaDevices.getUserMedia({ 
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } 
+      });
       localStreamRef.current = stream;
 
-      const pc = createPeerConnection(targetUser.id);
+      const targetSocketId = targetUser.socketId || targetUser.id;
+      const pc = createPeerConnection(targetSocketId);
       peerConnectionRef.current = pc;
 
       stream.getTracks().forEach(track => pc.addTrack(track, stream));
@@ -281,7 +356,7 @@ export default function DashboardPage() {
       setIsCallOpen(true);
 
       socket.emit('call_user', {
-        userToCall: targetUser.id,
+        userToCall: targetSocketId,
         signalData: offer,
         fromUser: { username, nativeLang, avatar }
       });
@@ -295,7 +370,9 @@ export default function DashboardPage() {
     if (!incomingCall || !socket) return;
 
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const stream = await navigator.mediaDevices.getUserMedia({ 
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } 
+      });
       localStreamRef.current = stream;
 
       const pc = createPeerConnection(incomingCall.fromSocketId);
@@ -332,7 +409,7 @@ export default function DashboardPage() {
 
   const endActiveCall = () => {
     if (socket && callUser) {
-      socket.emit('end_call', { to: callUser.id || callUser.socketId });
+      socket.emit('end_call', { to: callUser.socketId || callUser.id });
     }
     cleanupCall();
   };
@@ -425,24 +502,25 @@ export default function DashboardPage() {
   return (
     <div className="h-screen bg-[#07111F] text-[#F5F1E8] flex overflow-hidden font-sans relative">
       
-      {/* 1. LEFT SIDEBAR */}
+      {/* 1. DISCORD-LIKE LEFT SIDEBAR */}
       <aside className="w-80 bg-[#0D1B2A] border-r border-[#283B55] flex flex-col justify-between shrink-0">
-        <div>
-          {/* Prominent Large Logo Header */}
-          <div className="p-6 border-b border-[#283B55] flex flex-col items-center justify-center bg-[#0B1726]">
+        <div className="flex flex-col h-full overflow-hidden">
+          
+          {/* Prominent Logo Header */}
+          <div className="p-5 border-b border-[#283B55] flex flex-col items-center justify-center bg-[#0B1726] shrink-0">
             <img 
               src="/logo.png" 
               alt="Voxa Logo" 
-              className="h-20 w-auto object-contain filter drop-shadow-[0_0_16px_rgba(212,175,55,0.65)] brightness-125" 
+              className="h-16 w-auto object-contain filter drop-shadow-[0_0_16px_rgba(212,175,55,0.65)] brightness-125" 
             />
-            <div className="mt-2 flex items-center gap-1.5 bg-[#14243B] text-[#D4AF37] text-[10px] px-3 py-1 rounded-full border border-[#283B55] font-mono">
-              <span className="w-2 h-2 rounded-full bg-[#D4AF37] animate-pulse" />
-              <span>Celestial Socket Live</span>
+            <div className="mt-2 flex items-center gap-1.5 bg-[#14243B] text-[#D4AF37] text-[10px] px-3 py-0.5 rounded-full border border-[#283B55] font-mono">
+              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+              <span>Discord Multilingual Live</span>
             </div>
           </div>
 
-          {/* Current User Session Card */}
-          <div className="p-4 m-4 bg-[#14243B] rounded-2xl border border-[#283B55] flex items-center gap-3">
+          {/* User Profile Card */}
+          <div className="p-3 m-3 bg-[#14243B] rounded-2xl border border-[#283B55] flex items-center gap-3 shrink-0">
             <div className="w-10 h-10 rounded-full bg-[#07111F] border border-[#D4AF37] flex items-center justify-center text-xl shadow-[0_0_10px_rgba(212,175,55,0.2)]">
               {avatar}
             </div>
@@ -454,108 +532,169 @@ export default function DashboardPage() {
             </div>
           </div>
 
-          {/* Global Rooms / Channels */}
-          <div className="px-4 py-2">
-            <span className="text-[11px] font-mono uppercase tracking-wider text-[#B7C1D1]/60 font-semibold px-2 mb-2 block">
-              CHANNELS
-            </span>
-            <button className="w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm font-semibold bg-[#D4AF37] text-[#07111F] shadow-[0_4px_15px_rgba(212,175,55,0.25)]">
-              <div className="flex items-center gap-2.5">
-                <Hash className="w-4 h-4" />
-                <span>global-lounge</span>
+          {/* Scrollable Navigation Sidebar */}
+          <div className="flex-1 overflow-y-auto px-3 space-y-4 py-2 custom-scrollbar">
+            
+            {/* Global Lounge Room */}
+            <div>
+              <span className="text-[10px] font-mono uppercase tracking-wider text-[#B7C1D1]/60 font-semibold px-2 mb-1 block">
+                PUBLIC CHANNELS
+              </span>
+              <button 
+                onClick={() => switchToRoom({ id: 'global-lounge', name: 'global-lounge', type: 'channel' })}
+                className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-sm font-semibold transition-all ${
+                  activeRoom.id === 'global-lounge' 
+                    ? 'bg-[#D4AF37] text-[#07111F] shadow-[0_4px_15px_rgba(212,175,55,0.25)]' 
+                    : 'text-[#B7C1D1] hover:bg-[#14243B]'
+                }`}
+              >
+                <div className="flex items-center gap-2">
+                  <Hash className="w-4 h-4" />
+                  <span>global-lounge</span>
+                </div>
+                <span className="text-[10px] font-mono bg-[#07111F]/20 text-current px-2 py-0.5 rounded font-bold">PUBLIC</span>
+              </button>
+            </div>
+
+            {/* Custom Groups Section */}
+            <div>
+              <div className="flex items-center justify-between px-2 mb-1">
+                <span className="text-[10px] font-mono uppercase tracking-wider text-[#B7C1D1]/60 font-semibold">
+                  GROUPS / CHANNELS
+                </span>
+                <button
+                  onClick={() => setIsCreateGroupOpen(true)}
+                  className="p-1 rounded-lg hover:bg-[#14243B] text-[#D4AF37] transition-all"
+                  title="Create Group Channel"
+                >
+                  <Plus className="w-4 h-4" />
+                </button>
               </div>
-              <span className="text-[10px] font-mono bg-[#07111F]/20 text-[#07111F] px-2 py-0.5 rounded-md font-bold">LIVE</span>
+
+              <div className="space-y-1">
+                {channels.filter(c => c.id !== 'global-lounge').map((c) => (
+                  <button
+                    key={c.id}
+                    onClick={() => switchToRoom(c)}
+                    className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-sm font-medium transition-all ${
+                      activeRoom.id === c.id 
+                        ? 'bg-[#14243B] text-[#D4AF37] border border-[#D4AF37]/50' 
+                        : 'text-[#B7C1D1] hover:bg-[#14243B]/60'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 truncate">
+                      <Users className="w-4 h-4 text-[#D4AF37]" />
+                      <span className="truncate">{c.name}</span>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Private Direct Messages (DMs) */}
+            <div>
+              <div className="flex items-center justify-between px-2 mb-1">
+                <span className="text-[10px] font-mono uppercase tracking-wider text-[#B7C1D1]/60 font-semibold">
+                  DIRECT MESSAGES
+                </span>
+                <span className="text-xs font-mono text-[#D4AF37] bg-[#14243B] px-2 py-0.5 rounded-full border border-[#283B55]">
+                  {onlineUsers.length}
+                </span>
+              </div>
+
+              <div className="space-y-1">
+                {onlineUsers.map((u) => {
+                  const isSelf = u.username === username;
+                  const dmRoomId = `dm_${[username, u.username].sort().join('_')}`;
+                  const isDmActive = activeRoom.id === dmRoomId;
+
+                  return (
+                    <div 
+                      key={u.id}
+                      onClick={() => !isSelf && openPrivateDM(u)}
+                      className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-sm transition-all ${
+                        isSelf ? 'opacity-50 cursor-default' : 'cursor-pointer'
+                      } ${isDmActive ? 'bg-[#14243B] border border-[#D4AF37]' : 'hover:bg-[#14243B]/60 text-[#B7C1D1]'}`}
+                    >
+                      <div className="flex items-center gap-2.5 truncate">
+                        <div className="relative">
+                          <span className="text-base">{u.avatar || "👤"}</span>
+                          <span className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-emerald-400 border-2 border-[#0D1B2A]" />
+                        </div>
+                        <span className="truncate font-medium text-[#F5F1E8]">
+                          {u.username} {isSelf && "(You)"}
+                        </span>
+                      </div>
+
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-[9px] font-mono bg-[#07111F] text-[#D4AF37] px-1.5 py-0.5 rounded border border-[#283B55]">
+                          {getLangFlag(u.nativeLang)} {u.nativeLang.toUpperCase()}
+                        </span>
+                        {!isSelf && (
+                          <button 
+                            onClick={(e) => { e.stopPropagation(); startCallWithUser(u); }}
+                            className="p-1 text-[#B7C1D1] hover:text-[#D4AF37]"
+                            title="Voice Call"
+                          >
+                            <Phone className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+          </div>
+
+          {/* Logout Footer */}
+          <div className="p-3 border-t border-[#283B55] shrink-0">
+            <button 
+              onClick={handleLogout}
+              className="w-full flex items-center justify-center gap-2 text-xs font-semibold text-[#B7C1D1] hover:text-rose-400 py-2 rounded-xl hover:bg-rose-500/10 transition-colors"
+            >
+              <LogOut className="w-4 h-4" />
+              <span>Leave Voxa</span>
             </button>
           </div>
 
-          {/* Dedicated Online Users Panel */}
-          <div className="px-4 py-2 mt-4">
-            <div className="flex items-center justify-between px-2 mb-2">
-              <span className="text-[11px] font-mono uppercase tracking-wider text-[#B7C1D1]/60 font-semibold">
-                ONLINE USERS
-              </span>
-              <span className="text-xs font-mono text-[#D4AF37] bg-[#14243B] px-2 py-0.5 rounded-full border border-[#283B55]">
-                {onlineUsers.length}
-              </span>
-            </div>
-
-            <div className="space-y-1.5 max-h-60 overflow-y-auto pr-1">
-              {onlineUsers.map((u) => (
-                <div 
-                  key={u.id}
-                  onClick={() => setSelectedUser(u)}
-                  className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-sm transition-all cursor-pointer ${selectedUser?.id === u.id ? 'bg-[#14243B] border border-[#D4AF37]/50' : 'hover:bg-[#14243B]/60 text-[#B7C1D1]'}`}
-                >
-                  <div className="flex items-center gap-2.5 truncate">
-                    <div className="relative">
-                      <span className="text-lg">{u.avatar || "👤"}</span>
-                      <span className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-emerald-400 border-2 border-[#0D1B2A]" />
-                    </div>
-                    <span className="truncate font-medium text-[#F5F1E8]">{u.username}</span>
-                  </div>
-
-                  <div className="flex items-center gap-2">
-                    <span className="text-[10px] font-mono bg-[#07111F] text-[#D4AF37] px-2 py-0.5 rounded border border-[#283B55]">
-                      {getLangFlag(u.nativeLang)} {u.nativeLang.toUpperCase()}
-                    </span>
-                    {u.username !== username && (
-                      <button 
-                        onClick={(e) => { e.stopPropagation(); startCallWithUser(u); }}
-                        className="p-1 text-[#B7C1D1] hover:text-[#D4AF37]"
-                        title="Voice Call"
-                      >
-                        <Phone className="w-3.5 h-3.5" />
-                      </button>
-                    )}
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
-
-        {/* Logout */}
-        <div className="p-4 border-t border-[#283B55]">
-          <button 
-            onClick={handleLogout}
-            className="w-full flex items-center justify-center gap-2 text-xs font-semibold text-[#B7C1D1] hover:text-rose-400 py-2.5 rounded-xl hover:bg-rose-500/10 transition-colors"
-          >
-            <LogOut className="w-4 h-4" />
-            <span>Leave Voxa</span>
-          </button>
         </div>
       </aside>
 
       {/* 2. MAIN CHAT AREA */}
       <main className="flex-1 flex flex-col bg-[#07111F] relative">
         
-        {/* Header */}
+        {/* Discord Header */}
         <header className="px-6 py-4 bg-[#0D1B2A] border-b border-[#283B55] flex items-center justify-between z-10">
           <div>
             <div className="flex items-center gap-2">
-              <Hash className="w-5 h-5 text-[#D4AF37]" />
-              <h2 className="font-brand text-lg font-bold text-[#F5F1E8]">global-lounge</h2>
+              {activeRoom.type === 'channel' && <Hash className="w-5 h-5 text-[#D4AF37]" />}
+              {activeRoom.type === 'group' && <Users className="w-5 h-5 text-[#D4AF37]" />}
+              {activeRoom.type === 'dm' && <Lock className="w-5 h-5 text-emerald-400" />}
+              <h2 className="font-brand text-lg font-bold text-[#F5F1E8]">
+                {activeRoom.type === 'dm' ? `Direct Message with @${activeRoom.name}` : activeRoom.name}
+              </h2>
             </div>
             <p className="text-xs text-[#B7C1D1] mt-0.5">
-              Automatic translation stream • Speaking in <span className="text-[#D4AF37] font-semibold">{getLangFlag(nativeLang)} {nativeLang.toUpperCase()}</span>
+              {activeRoom.type === 'dm' 
+                ? 'End-to-end Private Chat Stream • Auto-Translating' 
+                : 'Automatic translation stream • Speaking in '
+              }
+              <span className="text-[#D4AF37] font-semibold">{getLangFlag(nativeLang)} {nativeLang.toUpperCase()}</span>
             </p>
           </div>
 
           <div className="flex items-center gap-3">
-            <button 
-              onClick={() => {
-                const target = onlineUsers.find(u => u.username !== username);
-                if (target) {
-                  startCallWithUser(target);
-                } else {
-                  alert("No other users are currently online to call.");
-                }
-              }}
-              className="flex items-center gap-2 bg-[#14243B] hover:bg-[#283B55] text-[#D4AF37] font-semibold text-xs px-4 py-2 rounded-xl border border-[#283B55] transition-all"
-            >
-              <Phone className="w-3.5 h-3.5" />
-              <span>Voice Call</span>
-            </button>
+            {activeRoom.type === 'dm' && activeRoom.targetUser && (
+              <button 
+                onClick={() => startCallWithUser(activeRoom.targetUser)}
+                className="flex items-center gap-2 bg-[#D4AF37] hover:bg-[#E8C76A] text-[#07111F] font-bold text-xs px-4 py-2 rounded-xl shadow-lg transition-all"
+              >
+                <Phone className="w-4 h-4" />
+                <span>Call {activeRoom.targetUser.username}</span>
+              </button>
+            )}
           </div>
         </header>
 
@@ -659,7 +798,7 @@ export default function DashboardPage() {
               type="text"
               value={inputText}
               onChange={handleInputChange}
-              placeholder={isListening ? "Listening... Speak now..." : `Type or record a message in ${nativeLang.toUpperCase()}...`}
+              placeholder={isListening ? "Listening... Speak now..." : `Message #${activeRoom.name} in ${nativeLang.toUpperCase()}...`}
               className="flex-1 bg-[#07111F] border border-[#283B55] rounded-2xl py-3.5 px-5 text-[#F5F1E8] placeholder-[#B7C1D1]/40 text-sm focus:outline-none focus:border-[#D4AF37] transition-all"
             />
 
@@ -674,6 +813,46 @@ export default function DashboardPage() {
         </footer>
 
       </main>
+
+      {/* Create Group Modal */}
+      {isCreateGroupOpen && (
+        <div className="fixed inset-0 z-50 bg-[#07111F]/80 backdrop-blur-md flex items-center justify-center p-4">
+          <div className="w-full max-w-md bg-[#0D1B2A] border border-[#283B55] rounded-3xl p-6 shadow-2xl">
+            <h3 className="text-lg font-bold text-[#F5F1E8] mb-2 flex items-center gap-2">
+              <Users className="w-5 h-5 text-[#D4AF37]" />
+              <span>Create New Group Channel</span>
+            </h3>
+            <p className="text-xs text-[#B7C1D1] mb-4">
+              Enter a name for your group. Everyone on Voxa can join and chat with real-time auto-translation!
+            </p>
+            <form onSubmit={handleCreateGroupSubmit} className="space-y-4">
+              <input 
+                type="text"
+                value={newGroupName}
+                onChange={(e) => setNewGroupName(e.target.value)}
+                placeholder="e.g. project-devs, gaming-lounge"
+                className="w-full bg-[#07111F] border border-[#283B55] rounded-xl py-3 px-4 text-sm text-[#F5F1E8] focus:outline-none focus:border-[#D4AF37]"
+                autoFocus
+              />
+              <div className="flex justify-end gap-3">
+                <button
+                  type="button"
+                  onClick={() => setIsCreateGroupOpen(false)}
+                  className="px-4 py-2 rounded-xl text-xs font-semibold text-[#B7C1D1] hover:bg-[#14243B]"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="px-5 py-2 bg-[#D4AF37] hover:bg-[#E8C76A] text-[#07111F] font-bold rounded-xl text-xs shadow-md"
+                >
+                  Create Channel
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {/* Incoming Call Dialog Banner */}
       <AnimatePresence>

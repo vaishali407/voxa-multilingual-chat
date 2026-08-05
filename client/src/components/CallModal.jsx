@@ -49,7 +49,8 @@ export default function CallModal({
   return (
     <div className="fixed inset-0 z-50 bg-[#07111F]/85 backdrop-blur-xl flex items-center justify-center p-6">
       {/* Hidden background audio element for WebRTC voice */}
-      <audio ref={remoteAudioRef} autoPlay />
+      <audio ref={remoteAudioRef} autoPlay playsInline />
+
 
       <motion.div 
         initial={{ opacity: 0, scale: 0.9 }}

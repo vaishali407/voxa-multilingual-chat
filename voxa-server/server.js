@@ -43,7 +43,7 @@ const FALLBACK_DICTIONARY = {
   "how are you?": { hi: "आप कैसे हैं?", es: "¿Cómo estás?", fr: "Comment allez-vous?", de: "Wie geht es dir?", ja: "お元気ですか？", zh: "你好吗？", ru: "Как дела?", ar: "كيف حالك؟", pt: "Como você está?", it: "Come stai?", ko: "어떻게 지내세요?" },
   "good morning": { hi: "सुप्रभात", es: "Buenos días", fr: "Bonjour", de: "Guten Morgen", ja: "おはようございます", zh: "早安", ru: "Доброе утро", ar: "صباح الخير", pt: "Bom dia", it: "Buongiorno", ko: "좋은 आ침" },
   "thank you": { hi: "धन्यवाद", es: "Gracias", fr: "Merci", de: "Danke", ja: "ありがとう", zh: "谢谢", ru: "Спасибо", ar: "شكرا لك", pt: "Obrigado", it: "Grazie", ko: "감사합니다" },
-  "welcome to voxa": { hi: "वॉक्सा में आपका स्वागत है", es: "Bienvenido a Voxa", fr: "Bienvenue sur Voxa", de: "Willkommen bei Voxa", ja: "Voxaへようこそ", zh: "欢迎使用 Voxa", ru: "Добро пожаловать в Voxa", ar: "مرحبا بك في فوكسا", pt: "Bem-vindo ao Voxa", it: "Benvenuto su Voxa", ko: "Voxa에 오신 것을 환영합니다" }
+  "welcome to voxa": { hi: "वॉक्सा में आपका स्वागत है", es: "Bienvenido a Voxa", fr: "Bienvenue sur Voxa", de: "Willkommen bei Voxa", ja: "Voxaへようこそ", zh: "欢迎使用 Voxa", ru: "Добро пожаловать в Voxa", ar: "مرحبا بك में فوكسا", pt: "Bem-vindo ao Voxa", it: "Benvenuto su Voxa", ko: "Voxa에 오신 것을 환영합니다" }
 };
 
 // Translation Cache
@@ -100,6 +100,9 @@ async function translateText(text, targetLang, sourceLang = "auto") {
 
 // In-Memory Real-Time State
 const users = new Map(); // socketId -> { id, username, avatar, nativeLang, status, room }
+const channelsStore = new Map([
+  ["global-lounge", { id: "global-lounge", name: "global-lounge", type: "channel" }]
+]);
 const messageStore = new Map([
   ["global-lounge", [
     {
@@ -119,7 +122,7 @@ const messageStore = new Map([
 io.on("connection", (socket) => {
   console.log(`[User Connected] Socket ID: ${socket.id}`);
 
-  // Register User (Simplified Login: Name + Native Language)
+  // Register User Session
   socket.on("register_user", ({ username, nativeLang, avatar }) => {
     const user = {
       socketId: socket.id,
@@ -134,26 +137,62 @@ io.on("connection", (socket) => {
     users.set(socket.id, user);
     socket.join(user.room);
 
-    // Send registration confirmation & message history
+    // Send registration confirmation, available channels, and current room history
     socket.emit("registered", {
       user,
+      channels: Array.from(channelsStore.values()),
       messages: messageStore.get(user.room) || []
     });
 
-    // Broadcast updated online users list to EVERYONE
+    // Broadcast updated online users list & channels
     broadcastOnlineUsers();
+    broadcastChannels();
 
-    socket.to(user.room).emit("system_message", {
+    socket.to("global-lounge").emit("system_message", {
       text: `${user.username} joined Voxa (${user.nativeLang.toUpperCase()})`,
       timestamp: new Date().toISOString()
     });
   });
 
-  // Automatic Translation Message Dispatcher
+  // Create Channel / Group
+  socket.on("create_channel", ({ name }) => {
+    if (!name || name.trim() === "") return;
+    const cleanName = name.trim().toLowerCase().replace(/\s+/g, "-");
+    const channelId = `group-${cleanName}`;
+
+    if (!channelsStore.has(channelId)) {
+      channelsStore.set(channelId, { id: channelId, name: cleanName, type: "group" });
+    }
+
+    broadcastChannels();
+  });
+
+  // Join Room (Channel, Group, or DM)
+  socket.on("join_room", ({ roomId }) => {
+    const user = users.get(socket.id);
+    if (!user || !roomId) return;
+
+    const oldRoom = user.room;
+    if (oldRoom) {
+      socket.leave(oldRoom);
+    }
+
+    user.room = roomId;
+    socket.join(roomId);
+
+    const history = messageStore.get(roomId) || [];
+    socket.emit("room_joined", {
+      roomId,
+      messages: history
+    });
+  });
+
+  // Automatic Translation Message Dispatcher (Isolated per Room)
   socket.on("send_message", async ({ text }) => {
     const sender = users.get(socket.id);
     if (!sender || !text || text.trim() === "") return;
 
+    const roomId = sender.room || "global-lounge";
     const msgId = `msg-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`;
     const originalText = text.trim();
     const timestamp = new Date().toISOString();
@@ -166,17 +205,18 @@ io.on("connection", (socket) => {
       text: originalText,
       sourceLang: sender.nativeLang,
       timestamp,
+      roomId,
       readBy: [sender.username]
     };
 
     // Save in room history
-    const history = messageStore.get(sender.room) || [];
+    const history = messageStore.get(roomId) || [];
     history.push(baseMessage);
     if (history.length > 200) history.shift();
-    messageStore.set(sender.room, history);
+    messageStore.set(roomId, history);
 
-    // Deliver tailored version to every socket recipient automatically
-    const roomSockets = await io.in(sender.room).fetchSockets();
+    // Deliver tailored version ONLY to socket recipients in this specific room
+    const roomSockets = await io.in(roomId).fetchSockets();
 
     for (const targetSocket of roomSockets) {
       const recipient = users.get(targetSocket.id);
@@ -197,10 +237,10 @@ io.on("connection", (socket) => {
     }
   });
 
-  // Typing Indicator
+  // Typing Indicator (Isolated per Room)
   socket.on("typing_start", () => {
     const user = users.get(socket.id);
-    if (user) {
+    if (user && user.room) {
       socket.to(user.room).emit("user_typing", {
         userId: user.id,
         username: user.username,
@@ -211,7 +251,7 @@ io.on("connection", (socket) => {
 
   socket.on("typing_stop", () => {
     const user = users.get(socket.id);
-    if (user) {
+    if (user && user.room) {
       socket.to(user.room).emit("user_typing", {
         userId: user.id,
         username: user.username,
@@ -255,14 +295,13 @@ io.on("connection", (socket) => {
     });
   });
 
-
   // Disconnect
   socket.on("disconnect", () => {
     const user = users.get(socket.id);
     if (user) {
       users.delete(socket.id);
       broadcastOnlineUsers();
-      io.to(user.room).emit("system_message", {
+      io.to(user.room || "global-lounge").emit("system_message", {
         text: `${user.username} left the chat`,
         timestamp: new Date().toISOString()
       });
@@ -273,6 +312,7 @@ io.on("connection", (socket) => {
 function broadcastOnlineUsers() {
   const onlineUsersList = Array.from(users.values()).map(u => ({
     id: u.id,
+    socketId: u.socketId,
     username: u.username,
     avatar: u.avatar,
     nativeLang: u.nativeLang,
@@ -280,6 +320,11 @@ function broadcastOnlineUsers() {
   }));
 
   io.emit("online_users_updated", { users: onlineUsersList });
+}
+
+function broadcastChannels() {
+  const channelsList = Array.from(channelsStore.values());
+  io.emit("channels_updated", { channels: channelsList });
 }
 
 // REST APIs
