@@ -3,8 +3,9 @@ import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { 
   Send, Volume2, Copy, CheckCheck, Users, LogOut, MessageSquare, 
-  Sparkles, Circle, Hash, Phone, Mic, MicOff, PhoneOff, VolumeX, PhoneIncoming, Plus, Lock, UserCheck
+  Sparkles, Circle, Hash, Phone, Mic, MicOff, PhoneOff, VolumeX, PhoneIncoming, Plus, Lock, UserCheck, Trash2
 } from 'lucide-react';
+
 import { io } from 'socket.io-client';
 import { SUPPORTED_LANGUAGES } from '../utils/data';
 import CallModal from '../components/CallModal';
@@ -128,6 +129,17 @@ export default function DashboardPage() {
     socketInstance.on('channels_updated', ({ channels: updatedChannels }) => {
       setChannels(updatedChannels || []);
     });
+
+    socketInstance.on('channel_deleted', ({ channelId }) => {
+      setChannels(prev => prev.filter(c => c.id !== channelId));
+      setActiveRoom(curr => {
+        if (curr.id === channelId) {
+          return { id: 'global-lounge', name: 'global-lounge', type: 'channel' };
+        }
+        return curr;
+      });
+    });
+
 
     socketInstance.on('room_joined', ({ roomId, messages: roomMessages }) => {
       setMessages(roomMessages || []);
@@ -285,6 +297,14 @@ export default function DashboardPage() {
     switchToRoom(dmRoom);
   };
 
+  const deleteChannel = (e, channelId) => {
+    e.stopPropagation();
+    if (!socket || channelId === 'global-lounge') return;
+    if (window.confirm("Are you sure you want to delete this group channel?")) {
+      socket.emit('delete_channel', { channelId });
+    }
+  };
+
   const handleCreateGroupSubmit = (e) => {
     e.preventDefault();
     if (!newGroupName.trim() || !socket) return;
@@ -303,6 +323,7 @@ export default function DashboardPage() {
       type: 'group'
     });
   };
+
 
   // --- WebRTC Peer Connection Helper Functions ---
   const getIceServers = () => {
@@ -653,10 +674,10 @@ export default function DashboardPage() {
 
               <div className="space-y-1">
                 {channels.filter(c => c.id !== 'global-lounge').map((c) => (
-                  <button
+                  <div
                     key={c.id}
                     onClick={() => switchToRoom(c)}
-                    className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-sm font-medium transition-all ${
+                    className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-sm font-medium transition-all cursor-pointer ${
                       activeRoom.id === c.id 
                         ? 'bg-[#14243B] text-[#D4AF37] border border-[#D4AF37]/50' 
                         : 'text-[#B7C1D1] hover:bg-[#14243B]/60'
@@ -666,8 +687,16 @@ export default function DashboardPage() {
                       <Users className="w-4 h-4 text-[#D4AF37]" />
                       <span className="truncate">{c.name}</span>
                     </div>
-                  </button>
+                    <button
+                      onClick={(e) => deleteChannel(e, c.id)}
+                      className="p-1 text-[#B7C1D1]/50 hover:text-rose-400 hover:bg-rose-500/10 rounded-lg transition-all"
+                      title="Delete Group Channel"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 ))}
+
               </div>
             </div>
 
@@ -827,11 +856,14 @@ export default function DashboardPage() {
 
                   {/* Message Bubble */}
                   <div className={`p-4 rounded-2xl border text-sm leading-relaxed ${isSelf ? 'bg-[#14243B] text-[#F5F1E8] border-[#D4AF37]/40 rounded-tr-none shadow-[0_4px_15px_rgba(0,0,0,0.3)]' : 'bg-[#0D1B2A] text-[#F5F1E8] border-[#283B55] rounded-tl-none'}`}>
-                    {textToShow}
-                    {msg.isTranslated && (
-                      <span className="block text-[10px] text-[#D4AF37] font-mono mt-1 opacity-80">
-                        ⚡ Auto-translated
-                      </span>
+                    <div>{textToShow}</div>
+                    {msg.isTranslated && msg.text && msg.text.trim().toLowerCase() !== textToShow.trim().toLowerCase() && (
+                      <div className="mt-2 pt-2 border-t border-white/10 text-xs text-[#B7C1D1]/70 italic font-mono flex items-center justify-between gap-2 flex-wrap">
+                        <span>Original: "{msg.text}"</span>
+                        <span className="text-[10px] text-[#D4AF37] font-sans not-italic font-semibold px-2 py-0.5 rounded bg-[#D4AF37]/10 border border-[#D4AF37]/30 shrink-0">
+                          ⚡ Auto-translated
+                        </span>
+                      </div>
                     )}
                   </div>
 

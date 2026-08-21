@@ -50,11 +50,11 @@ const FALLBACK_DICTIONARY = {
 const translationCache = new Map();
 
 /**
- * Automatic Invisible Translation Pipeline
+ * Automatic Invisible Translation Pipeline (Multi-Provider Engine)
  */
 async function translateText(text, targetLang, sourceLang = "auto") {
   if (!text || text.trim() === "") return text;
-  if (sourceLang === targetLang) return text;
+  if (sourceLang === targetLang && sourceLang !== "auto") return text;
 
   const cleanText = text.trim();
   const cacheKey = `${sourceLang}:${targetLang}:${cleanText.toLowerCase()}`;
@@ -71,9 +71,55 @@ async function translateText(text, targetLang, sourceLang = "auto") {
     return cached;
   }
 
-  // 2. Provider: MyMemory API
+  // 2. Primary Provider: Google Translate Free API Endpoint
   try {
-    const langPair = sourceLang === "auto" ? `en|${targetLang}` : `${sourceLang}|${targetLang}`;
+    const sl = sourceLang || "auto";
+    const gUrl = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${sl}&tl=${targetLang}&dt=t&q=${encodeURIComponent(cleanText)}`;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 3500);
+    
+    const res = await fetch(gUrl, { signal: controller.signal });
+    clearTimeout(timeout);
+    
+    if (res.ok) {
+      const data = await res.json();
+      if (data && data[0] && Array.isArray(data[0])) {
+        const translatedParts = data[0].map(item => item[0]).filter(Boolean);
+        const translated = translatedParts.join("");
+        if (translated && translated.trim() !== "") {
+          translationCache.set(cacheKey, translated);
+          return translated;
+        }
+      }
+    }
+  } catch (err) {
+    console.warn("Google Translation provider warning:", err.message);
+  }
+
+  // 3. Backup Provider: Lingva Translate Engine
+  try {
+    const sl = sourceLang || "auto";
+    const lingvaUrl = `https://lingva.ml/api/v1/${sl}/${targetLang}/${encodeURIComponent(cleanText)}`;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 3500);
+    
+    const res = await fetch(lingvaUrl, { signal: controller.signal });
+    clearTimeout(timeout);
+    
+    if (res.ok) {
+      const data = await res.json();
+      if (data && data.translation) {
+        translationCache.set(cacheKey, data.translation);
+        return data.translation;
+      }
+    }
+  } catch (err) {
+    console.warn("Lingva Translation provider warning:", err.message);
+  }
+
+  // 4. Provider: MyMemory API
+  try {
+    const langPair = (sourceLang === "auto" || !sourceLang) ? `autodetect|${targetLang}` : `${sourceLang}|${targetLang}`;
     const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(cleanText)}&langpair=${langPair}`;
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 3500);
@@ -92,7 +138,7 @@ async function translateText(text, targetLang, sourceLang = "auto") {
       }
     }
   } catch (err) {
-    console.warn("Translation service warning:", err.message);
+    console.warn("MyMemory service warning:", err.message);
   }
 
   return cleanText;
@@ -167,6 +213,20 @@ io.on("connection", (socket) => {
     broadcastChannels();
   });
 
+  // Delete Channel / Group
+  socket.on("delete_channel", ({ channelId }) => {
+    if (!channelId || channelId === "global-lounge") return;
+
+    if (channelsStore.has(channelId)) {
+      channelsStore.delete(channelId);
+      messageStore.delete(channelId);
+    }
+
+    broadcastChannels();
+    io.emit("channel_deleted", { channelId });
+  });
+
+
   // Join Room (Channel, Group, or DM)
   socket.on("join_room", ({ roomId }) => {
     const user = users.get(socket.id);
@@ -223,15 +283,21 @@ io.on("connection", (socket) => {
       const recipientLang = recipient ? recipient.nativeLang : "en";
 
       let textToDeliver = originalText;
-      // Perform automatic translation for recipients with different native languages
-      if (recipient && recipient.id !== sender.id && recipientLang !== sender.nativeLang) {
-        textToDeliver = await translateText(originalText, recipientLang, sender.nativeLang);
+      let isTranslated = false;
+
+      if (recipient) {
+        // Translate text into recipient's native language using auto-detection
+        const translated = await translateText(originalText, recipientLang, sender.nativeLang || "auto");
+        if (translated && translated.trim().toLowerCase() !== originalText.toLowerCase()) {
+          textToDeliver = translated;
+          isTranslated = true;
+        }
       }
 
       targetSocket.emit("receive_message", {
         ...baseMessage,
         displayText: textToDeliver,
-        isTranslated: recipientLang !== sender.nativeLang && recipient?.id !== sender.id,
+        isTranslated,
         targetLang: recipientLang
       });
     }
